@@ -145,6 +145,11 @@ tölthető le: `map-plusz.ics`. A Discord és Telegram **Dashboard** gombja
 csak akkor jelenik meg, ha az `[app] public_url` be van állítva; a
 **Naptárba** gomb szintén ehhez a nyilvános címhez kötődik.
 
+A build és a deploy külön jobban fut, hogy a deploy ne előzhesse meg
+saját artifactját. A deploy háromszor próbálkozik; ha mindhárom
+sikertelen, a workflow artifact- és Pages-diagnosztikát ír a logba, és
+Discord/Telegram hibaértesítést küld a futás linkjével.
+
 A Pages első engedélyezése kézi lépés:
 
 **Settings > Pages > Build and deployment > Source: GitHub Actions**
