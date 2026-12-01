@@ -11,6 +11,7 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  actions: read
 
 concurrency:
   group: pages
@@ -50,9 +51,83 @@ jobs:
 
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry_1.outputs.page_url || steps.deployment_retry_2.outputs.page_url }}
 
     steps:
-      - name: Deploy
+      - name: Deploy (1/3)
         id: deployment
+        continue-on-error: true
         uses: actions/deploy-pages@v5
+
+      - name: Várakozás az újrapróbálás előtt
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 10
+
+      - name: Deploy (2/3)
+        id: deployment_retry_1
+        if: steps.deployment.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+
+      - name: Várakozás a második újrapróbálás előtt
+        if: steps.deployment_retry_1.outcome == 'failure'
+        run: sleep 30
+
+      - name: Deploy (3/3)
+        id: deployment_retry_2
+        if: steps.deployment_retry_1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+
+      - name: Diagnosztika
+        if: steps.deployment.outcome == 'failure' && steps.deployment_retry_1.outcome == 'failure' && steps.deployment_retry_2.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "::group::GitHub Actions artifactok"
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" \
+            --jq '.artifacts[] | "\(.name) | \(.size_in_bytes) bytes | expired=\(.expired) | id=\(.id)"' || true
+          echo "::endgroup::"
+
+          echo "::group::GitHub Pages állapot"
+          gh api "repos/${GITHUB_REPOSITORY}/pages" \
+            --jq '"status=\(.status) url=\(.html_url) build_type=\(.build_type)"' || true
+          echo "::endgroup::"
+
+          echo "::error title=Pages deploy failed::Mindhárom deploy kísérlet sikertelen. Nézd meg az artifact- és Pages-diagnosztikát, majd futtasd újra a workflow-t."
+
+      - name: Bukás jelzése
+        if: steps.deployment.outcome == 'failure' && steps.deployment_retry_1.outcome == 'failure' && steps.deployment_retry_2.outcome == 'failure'
+        run: |
+          echo "::error title=Pages deploy failed::A dashboard nem frissült, mindhárom deploy kísérlet sikertelen."
+          exit 1
+
+  notify:
+    name: Hibaértesítés
+    needs: [build, deploy]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Discord és Telegram értesítés
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+        run: |
+          text="A MÁP+ Pages dashboard frissítése sikertelen. build=${BUILD_RESULT}, deploy=${DEPLOY_RESULT}. Részletek: ${RUN_URL}"
+
+          if [ -n "${DISCORD_WEBHOOK_URL}" ]; then
+            payload=$(jq -n --arg content "$text" '{content: $content}')
+            curl -sS -H "Content-Type: application/json" -d "$payload" "$DISCORD_WEBHOOK_URL" || true
+          fi
+
+          if [ -n "${TELEGRAM_BOT_TOKEN}" ] && [ -n "${TELEGRAM_CHAT_ID}" ]; then
+            curl -sS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+              --data-urlencode "text=${text}" || true
+          fi
